@@ -111,4 +111,4 @@ curl -fsS http://127.0.0.1:8080/health
 
 样例测试数据不代表当前票额。参见 [测试说明](doc/validation.md) 和 [更新记录](CHANGELOG.md)。首次迁移请先检查 Node 版本、三字码范围及错误处理。部署工作流保留原仓库的镜像发布步骤，请在合并到 main 或 develop 前检查仓库 Secrets。生产部署仅在 Release 且配置 ENABLE_ECS_DEPLOY 时触发，应用前需替换示例 ECS 与健康检查地址。
 
-[MIT](LICENSE) · [提交问题](https://github.com/maozida880/12306-MCP-Server/issues) · 感谢 [Joooook/12306-mcp](https://github.com/Joooook/12306-mcp) 项目的参考实现。
+[MIT](LICENSE) · [提交问题](https://github.com/maozida880/12306-MCP-Server/issues) · 感谢。
