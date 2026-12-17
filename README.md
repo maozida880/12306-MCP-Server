@@ -4,30 +4,40 @@
 
 Search China Railway timetables, seat availability and fares. Compare direct and one-transfer itineraries with a single MCP call. [English guide](README.en.md)
 
-## 运行候选版本
+## 魔搭 ModelScope 与其他 stdio 客户端
 
-需要 Node.js 22.12 或更高版本。建议使用 Node 24。在检出本版本的目录执行以下命令。
-
-```sh
-npm ci
-npm test
-node build/index.js --transport stdio
-```
-
-stdio 启动后等待 MCP 客户端输入。它不会显示交互式菜单。使用 Claude Desktop、Cursor 等兼容 mcpServers 的客户端时，将下面的文件路径替换为构建产物的绝对路径。Windows 路径可以用正斜杠。
+运行时需要 Node.js 22.12 或更高版本，建议使用 Node 24。平台启动命令选择 npx。配置前先运行 `npm view 12306-mcp-server@1.4.0-rc.1 version`，确认当前 npm 源可以读取对应版本。只有版本已发布且平台镜像已同步时，下方配置才能使用。
 
 ```json
 {
   "mcpServers": {
     "12306": {
-      "command": "node",
-      "args": ["/absolute/path/12306-MCP-Server/build/index.js", "--transport", "stdio"]
+      "command": "npx",
+      "args": [
+        "-y",
+        "12306-mcp-server@1.4.0-rc.1",
+        "--transport",
+        "stdio"
+      ]
     }
   }
 }
 ```
 
-也可在空目录下用 `npm install ./12306-mcp-server-1.4.0-rc.1.tgz` 安装候选包，再执行 `npx --no-install 12306-mcp-server --version`。候选包没有发布到公共注册表。发布后才可以使用 `npx -y 12306-mcp-server@1.4.0-rc.1`。旧命令 `12306-mcp` 保留兼容，可能与其他包重名。
+在魔搭的服务配置里使用上面的 JSON。请勿把本机目录、示例路径或 GitHub 令牌填入配置。使用 stdio 模式时不要配置 --host、--port 或 /sse 地址。校验时应能发现 11 个工具，包括 search-trains 与 recommend-train-trips。
+
+## 本地源码与打包
+
+```sh
+npm ci
+npm test
+npm run test:modelscope
+node build/index.js --transport stdio
+```
+
+stdio 启动后等待 MCP 输入。仅在自己编译过的机器上，用 node 启动该机器上真实存在的入口文件。可用 `node -p "require.resolve('./build/index.js')"` 获取真实路径。使用 npm scripts 启动 stdio 时执行 `npm run --silent start:modelscope`，避免 npm 日志进入协议流。HTTP 可通过 `npm run start:http` 单独启动。
+
+发布者在干净目录执行 `npm ci`、`npm test`、`npm run test:modelscope` 和 `npm pack`。生产依赖已包含在 tarball 中，可减少冷启动时的安装请求。检查包内容和版本后使用 `npm publish ./12306-mcp-server-1.4.0-rc.1.tgz --access public --tag next` 发布候选版。旧命令 12306-mcp 保留兼容。
 
 ## 试一次带约束的查询
 

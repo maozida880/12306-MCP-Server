@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "12306": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "12306-mcp-server@1.4.0-rc.1",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}
