@@ -41,10 +41,10 @@ describe('Session', () => {
             cookies: { test: 'cookie' },
             userAgent: 'TestUA',
         });
-        
+
         // 手动设置创建时间为1小时前
         staleSession.createdAt = Date.now() - 60 * 60 * 1000;
-        
+
         expect(staleSession.isStale(30 * 60 * 1000)).toBe(true);
     });
 
@@ -57,12 +57,17 @@ describe('Session', () => {
 
 // tests/http-client/sessionManager.test.ts
 import { sessionManager } from '../../src/http-client/sessionManager';
-import { SessionState } from '../../src/http-client/types';
-
+import axios from 'axios';
+import { POOL_CONFIG } from '../../src/http-client/constants';
+import { apiClient } from '../../src/http-client/apiClient';
+jest.mock('axios', () => ({ get: jest.fn(), isAxiosError: () => false }));
+const get = jest.mocked(axios.get);
 describe('SessionManager', () => {
     beforeAll(async () => {
-        // 注意：这会发起真实的网络请求
-        // 在实际测试中应该mock网络请求
+        get.mockResolvedValue({
+            data: "var CLeftTicketUrl = 'leftTicket/queryG';",
+            headers: { 'set-cookie': ['test=a=b; Path=/'] },
+        });
         await sessionManager.initialize();
     });
 
@@ -80,7 +85,7 @@ describe('SessionManager', () => {
         const session = await sessionManager.getSession();
         expect(session).toBeDefined();
         expect(session.state).toBe(SessionState.IN_USE);
-        
+
         // 清理
         sessionManager.releaseSession(session.id);
     });
@@ -88,9 +93,9 @@ describe('SessionManager', () => {
     test('should release session correctly', async () => {
         const session = await sessionManager.getSession();
         const sessionId = session.id;
-        
+
         sessionManager.releaseSession(sessionId);
-        
+
         const status = sessionManager.getPoolStatus();
         expect(status.available).toBeGreaterThan(0);
     });
@@ -98,109 +103,65 @@ describe('SessionManager', () => {
     test('should invalidate session correctly', async () => {
         const session = await sessionManager.getSession();
         const sessionId = session.id;
-        
+
         sessionManager.invalidateSession(sessionId);
-        
+
         const status = sessionManager.getPoolStatus();
         expect(status.total).toBeGreaterThan(0);
     });
 
-    test('should throw error when pool is full', async () => {
-        // 获取所有可用会话直到池满
-        const sessions = [];
-        
-        try {
-            for (let i = 0; i < 10; i++) {
-                const session = await sessionManager.getSession();
-                sessions.push(session);
-            }
-            fail('Should have thrown error');
-        } catch (error: any) {
-            expect(error.message).toContain('Session pool is full');
-        }
-        
-        // 清理
-        sessions.forEach(s => sessionManager.releaseSession(s.id));
+    test('queues when full and reuses a released slot', async () => {
+        const held = [];
+        for (let i = 0; i < POOL_CONFIG.maxSize; i++) held.push(await sessionManager.getSession());
+        const pending = sessionManager.getSession();
+        expect(sessionManager.getHealthStatus().pendingRequests).toBe(1);
+        sessionManager.releaseSession(held[0].id);
+        expect((await pending).id).toEqual(held[0].id);
+        held.forEach((x) => sessionManager.releaseSession(x.id));
     });
-
+    test('timeout removes queued entry', async () => {
+        jest.useFakeTimers();
+        try {
+            const held = [];
+            for (let i = 0; i < POOL_CONFIG.maxSize; i++)
+                held.push(await sessionManager.getSession());
+            const failure = expect(sessionManager.getSession()).rejects.toThrow('Timeout');
+            await jest.advanceTimersByTimeAsync(30001);
+            await failure;
+            expect(sessionManager.getHealthStatus().pendingRequests).toBe(0);
+            held.forEach((s) => sessionManager.releaseSession(s.id));
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+    test('forwards query and releases session', async () => {
+        const params = new URLSearchParams({ a: '1' });
+        get.mockResolvedValueOnce({ data: 'ok' });
+        expect(await apiClient.get('https://example.invalid/', params)).toBe('ok');
+        expect(get).toHaveBeenLastCalledWith(
+            'https://example.invalid/',
+            expect.objectContaining({
+                params,
+                headers: expect.objectContaining({ Cookie: 'test=a=b' }),
+            }),
+        );
+        expect(sessionManager.getPoolStatus().inUse).toBe(0);
+    });
+    test('failure releases session without retrying permanent errors', async () => {
+        const n = get.mock.calls.length;
+        get.mockRejectedValueOnce(new Error('rejected'));
+        await expect(apiClient.get('https://example.invalid/')).rejects.toThrow('rejected');
+        expect(get.mock.calls.length).toBe(n + 1);
+        expect(sessionManager.getPoolStatus().inUse).toBe(0);
+    });
     test('should get pool status', () => {
         const status = sessionManager.getPoolStatus();
-        
+
         expect(status.total).toBeGreaterThanOrEqual(0);
         expect(status.available).toBeGreaterThanOrEqual(0);
         expect(status.inUse).toBeGreaterThanOrEqual(0);
         expect(status.invalid).toBeGreaterThanOrEqual(0);
-        
-        expect(
-            status.available + status.inUse + status.invalid
-        ).toBe(status.total);
+
+        expect(status.available + status.inUse + status.invalid).toBe(status.total);
     });
 });
-
-// tests/integration/apiClient.test.ts
-import { apiClient } from '../../src/http-client/apiClient';
-
-describe('ApiClient Integration', () => {
-    test('should make successful request', async () => {
-        // 测试获取12306首页
-        const html = await apiClient.get<string>('https://www.12306.cn/index/');
-        
-        expect(html).toBeDefined();
-        expect(typeof html).toBe('string');
-        expect(html.length).toBeGreaterThan(0);
-    }, 10000); // 10秒超时
-
-    test('should handle request with params', async () => {
-        const params = new URLSearchParams({
-            keyword: 'test',
-        });
-        
-        try {
-            await apiClient.get(
-                'https://search.12306.cn/search/v1/train/search',
-                params
-            );
-        } catch (error) {
-            // 即使失败，也应该是业务错误，不是会话管理错误
-            expect(error).toBeDefined();
-        }
-    }, 10000);
-});
-
-// jest.config.js (如果使用Jest)
-/*
-module.exports = {
-    preset: 'ts-jest',
-    testEnvironment: 'node',
-    roots: ['<rootDir>/tests'],
-    testMatch: ['**\/*.test.ts'],
-    collectCoverageFrom: [
-        'src/http-client/**\/*.ts',
-        '!src/http-client/index.ts',
-    ],
-    coverageThreshold: {
-        global: {
-            branches: 70,
-            functions: 80,
-            lines: 80,
-            statements: 80,
-        },
-    },
-};
-*/
-
-// package.json 添加测试脚本
-/*
-{
-  "scripts": {
-    "test:unit": "jest --coverage",
-    "test:watch": "jest --watch",
-    "test:integration": "jest tests/integration"
-  },
-  "devDependencies": {
-    "jest": "^29.0.0",
-    "@types/jest": "^29.0.0",
-    "ts-jest": "^29.0.0"
-  }
-}
-*/

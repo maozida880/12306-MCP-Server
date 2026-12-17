@@ -12,7 +12,7 @@ on:
 # 环境变量
 # ============================================
 env:
-  NODE_VERSION: '18'
+  NODE_VERSION: '24'
   DOCKER_IMAGE: '12306-mcp-server'
 
 # ============================================
@@ -28,7 +28,7 @@ jobs:
     
     strategy:
       matrix:
-        node-version: [18.x, 20.x]
+        node-version: [22.x, 24.x]
     
     steps:
       - name: 📥 Checkout code
@@ -45,7 +45,6 @@ jobs:
       
       - name: 🔍 Lint code
         run: npm run lint
-        continue-on-error: true
       
       - name: 🏗️ Build project
         run: npm run build
@@ -55,13 +54,8 @@ jobs:
         env:
           CI: true
       
-      - name: 📊 Upload coverage
-        uses: codecov/codecov-action@v3
-        if: matrix.node-version == '18.x'
-        with:
-          file: ./coverage/coverage-final.json
-          flags: unittests
-          name: codecov-umbrella
+      - name: Validate npm archive
+        run: npm pack --dry-run
 
   # ==========================================
   # 安全扫描
@@ -88,6 +82,16 @@ jobs:
       - name: 🐳 Build Docker image for scanning
         run: docker build -t ${{ env.DOCKER_IMAGE }}:scan .
       
+      - name: Validate compose and query container through MCP
+        run: |
+          docker compose config -q
+          docker run -d --name rail-ci -p 127.0.0.1:8080:8080 12306-mcp-server:scan
+          trap 'docker logs rail-ci; docker rm -f rail-ci' EXIT
+          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:8080/health
+          npm ci
+          npm run build
+          npm run test:http
+
       - name: 🔒 Scan Docker image with Trivy
         uses: aquasecurity/trivy-action@master
         with:
@@ -96,7 +100,7 @@ jobs:
           output: 'trivy-results.sarif'
       
       - name: 📤 Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v2
+        uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
           sarif_file: 'trivy-results.sarif'
@@ -107,7 +111,7 @@ jobs:
   build:
     name: Build Docker Image
     runs-on: ubuntu-latest
-    needs: [test, security]
+    needs: [test, security, benchmark]
     if: github.event_name == 'push' || github.event_name == 'release'
     
     steps:
@@ -151,40 +155,17 @@ jobs:
   benchmark:
     name: Performance Benchmark
     runs-on: ubuntu-latest
-    needs: build
-    if: github.ref == 'refs/heads/main'
-    
+    needs: test
     steps:
-      - name: 📥 Checkout code
-        uses: actions/checkout@v4
-      
-      - name: 🔧 Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-      
-      - name: 📦 Install dependencies
-        run: npm ci
-      
-      - name: 🏗️ Build project
-        run: npm run build
-      
-      - name: 🚀 Start service
-        run: |
-          npm start &
-          sleep 10
-      
-      - name: 📊 Run benchmark
-        run: |
-          npx ts-node benchmark.ts
-        env:
-          CONCURRENT_USERS: 10
-          REQUESTS_PER_USER: 10
-          TEST_BASE_URL: http://localhost:8080
-      
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run benchmark
       - name: 📤 Upload benchmark results
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: benchmark-results
           path: benchmark-results.json
@@ -196,7 +177,7 @@ jobs:
     name: Deploy to Production
     runs-on: ubuntu-latest
     needs: [build, benchmark]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && vars.ENABLE_ECS_DEPLOY == 'true'
     environment:
       name: production
       url: https://12306-mcp.yourdomain.com
@@ -257,7 +238,7 @@ jobs:
     name: Rollback on Failure
     runs-on: ubuntu-latest
     needs: deploy
-    if: failure()
+    if: failure() && needs.deploy.result == 'failure'
     
     steps:
       - name: 🔄 Rollback deployment
@@ -269,7 +250,7 @@ jobs:
         uses: 8398a7/action-slack@v3
         with:
           status: 'failure'
-          text: 'Deployment failed and rolled back'
+          text: 'Deployment failed. Check ECS deployment status.'
           webhook_url: ${{ secrets.SLACK_WEBHOOK }}
 
 # ============================================
@@ -277,4 +258,4 @@ jobs:
 # ============================================
 # 1. 推送到 main/develop 分支: 运行测试、构建、基准测试
 # 2. Pull Request: 运行测试和安全扫描
-# 3. 创建 Release: 完整的 CI/CD，包括部署
+# 3. 创建 Release 后仅在 ENABLE_ECS_DEPLOY 开启时部署

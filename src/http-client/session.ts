@@ -33,7 +33,10 @@ export class Session {
     public set state(newState: SessionState) {
         const oldState = this._state;
         this._state = newState;
-        console.log(`[Session ${this.id.slice(0, 8)}] State transition: ${oldState} -> ${newState}`);
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error(
+                `[Session ${this.id.slice(0, 8)}] State transition: ${oldState} -> ${newState}`,
+            );
     }
 
     /**
@@ -48,7 +51,9 @@ export class Session {
      */
     public use(): void {
         if (this._state !== SessionState.AVAILABLE) {
-            console.warn(`[Session ${this.id.slice(0, 8)}] Attempting to use non-available session (state: ${this._state})`);
+            console.warn(
+                `[Session ${this.id.slice(0, 8)}] Attempting to use non-available session (state: ${this._state})`,
+            );
         }
         this.state = SessionState.IN_USE;
         this.lastUsedAt = Date.now();
@@ -62,7 +67,9 @@ export class Session {
         if (this._state === SessionState.IN_USE) {
             this.state = SessionState.AVAILABLE;
         } else {
-            console.warn(`[Session ${this.id.slice(0, 8)}] Attempting to release non-in-use session (state: ${this._state})`);
+            console.warn(
+                `[Session ${this.id.slice(0, 8)}] Attempting to release non-in-use session (state: ${this._state})`,
+            );
         }
     }
 
@@ -134,7 +141,10 @@ export class Session {
      */
     public resetErrorCount(): void {
         if (this.errorCount > 0) {
-            console.log(`[Session ${this.id.slice(0, 8)}] Resetting error count from ${this.errorCount} to 0`);
+            if (process.env.LOG_LEVEL === 'debug')
+                console.error(
+                    `[Session ${this.id.slice(0, 8)}] Resetting error count from ${this.errorCount} to 0`,
+                );
             this.errorCount = 0;
         }
     }

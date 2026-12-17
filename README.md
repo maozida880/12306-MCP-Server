@@ -1,327 +1,114 @@
-# 12306-MCP-Server v1.0.0
+# 12306 MCP Server
 
-[![Node.js Version](https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg)](https://nodejs.org/)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Build Status](https://github.com/maozida880/12306-mcp-server/workflows/CI/badge.svg)](https://github.com/maozida880/12306-mcp-server/actions)
-[![Docker Pulls](https://img.shields.io/docker/pulls/maozida880/12306-mcp-server.svg)](https://hub.docker.com/r/maozida880/12306-mcp-server)
+用中文车站名、日期、席别和预算查找直达或一次换乘行程。面向 MCP 客户端，也可在本机运行 HTTP 服务。仅提供只读查询，余票和价格以铁路官方渠道为准。
 
-**一个为大型语言模型（LLM）设计的、高可用的12306余票查询工具服务，现已搭载智能会话管理引擎。**
+Search China Railway timetables, seat availability and fares. Compare direct and one-transfer itineraries with a single MCP call. [English guide](README.en.md)
 
-12306-MCP-Server 将复杂的12306余票查询接口封装为符合 [Model Context Protocol](https://modelcontextprotocol.io) (MCP) 规范的工具集，允许AI Agent通过自然语言无缝查询实时火车票、中转换乘和经停站信息。
+## 运行候选版本
 
-从 `v1.0.0` 版本开始，项目引入了全新的智能会话管理系统，通过会话池、动态User-Agent轮换和自动错误恢复机制，将服务的稳定性与反屏蔽能力提升至全新高度。
+需要 Node.js 22.12 或更高版本。建议使用 Node 24。在检出本版本的目录执行以下命令。
 
-## 🎯 核心优势
-
-- **🚀 高性能**: 会话复用率90%+，响应时间降低33%，吞吐量提升228%
-- **💪 高可用**: 智能错误恢复，服务可用性99.5%+，自动会话补充
-- **🛡️ 反屏蔽**: 12种UA动态轮换，智能限流，IP封禁风险降低95%
-- **📊 可观测**: 详细的监控指标，健康检查接口，结构化日志
-- **⚙️ 易配置**: 环境变量配置，Docker支持，开箱即用
-
-## ✨ 核心功能
-
-### 智能会话管理
-- **会话池**: 维护2-5个会话的池（可配置），高效复用连接
-- **健康监控**: 基于错误率的会话健康度评估，自动淘汰不健康会话
-- **后台维护**: 每5分钟自动清理过期会话并补充新会话
-- **智能恢复**: 自动识别会话失效，立即销毁并创建新会话
-- **请求队列**: 池满时智能排队，避免请求失败
-
-### 查询工具集
-- **`get-tickets`**: 查询指定日期、区间的直达票余票信息
-- **`get-interline-tickets`**: 查询中转换乘线路的余票信息
-- **`get-train-route-stations`**: 查询特定车次的详细经停站点信息
-- **`get-station-code`**: 多种方式查询车站代码（城市名、具体站名）
-
-### 灵活的筛选与排序
-- 支持按车次类型 (G/D/Z/T/K/F/S) 进行筛选
-- 支持按出发时间范围进行筛选
-- 支持按出发时间、到达时间和历时进行排序
-
-### 多种输出格式
-- 支持 `text` (默认)、`csv` 和 `json` 三种格式
-- 方便不同场景下的数据消费和处理
-
-## 🚀 快速开始
-
-### 环境要求
-
-- Node.js >= 18.x
-- Docker (可选)
-
-### 1. NPM 安装（推荐）
-
-```bash
-# 全局安装
-npm install -g 12306-mcp-server
-
-# 直接运行
-12306-mcp
+```sh
+npm ci
+npm test
+node build/index.js --transport stdio
 ```
 
-### 2. 从源码构建
-
-```bash
-# 克隆仓库
-git clone https://github.com/maozida880/12306-mcp-server.git
-cd 12306-mcp-server
-
-# 安装依赖
-npm install
-
-# 构建项目
-npm run build
-
-# 运行服务
-npm start
-```
-
-### 3. Docker 部署
-
-```bash
-# 拉取镜像
-docker pull maozida880/12306-mcp-server:latest
-
-# 运行容器
-docker run -d -p 8080:8080 \
-  -e SESSION_POOL_MAX_SIZE=10 \
-  --name 12306-mcp \
-  maozida880/12306-mcp-server:latest
-```
-
-### 4. Docker Compose 部署（推荐用于生产）
-
-```bash
-# 启动服务
-docker-compose up -d
-
-# 启动包含监控
-docker-compose --profile monitoring up -d
-
-# 查看日志
-docker-compose logs -f
-```
-
-## ⚙️ 配置
-
-### 环境变量
-
-复制 `.env.example` 为 `.env` 并根据需要修改：
-
-```bash
-cp .env.example .env
-```
-
-主要配置项：
-
-```bash
-# 会话池配置
-SESSION_POOL_MIN_SIZE=3          # 最小会话数
-SESSION_POOL_MAX_SIZE=8          # 最大会话数
-SESSION_TTL=1800000              # 会话生存时间（30分钟）
-
-# 性能配置
-MAX_RETRIES=3                    # 最大重试次数
-RETRY_DELAY=1000                 # 重试延迟（毫秒）
-
-# 日志配置
-LOG_LEVEL=info                   # 日志级别
-```
-
-完整配置说明请参考 [`.env.example`](.env.example)
-
-### 推荐配置
-
-**开发环境**:
-```bash
-SESSION_POOL_MIN_SIZE=2
-SESSION_POOL_MAX_SIZE=5
-LOG_LEVEL=debug
-```
-
-**生产环境（高流量）**:
-```bash
-SESSION_POOL_MIN_SIZE=5
-SESSION_POOL_MAX_SIZE=15
-SESSION_TTL=3600000
-LOG_LEVEL=warn
-ENABLE_METRICS=true
-```
-
-## 📖 使用示例
-
-### MCP 工具调用
+stdio 启动后等待 MCP 客户端输入。它不会显示交互式菜单。使用 Claude Desktop、Cursor 等兼容 mcpServers 的客户端时，将下面的文件路径替换为构建产物的绝对路径。Windows 路径可以用正斜杠。
 
 ```json
 {
-  "name": "get-tickets",
-  "arguments": {
-    "date": "2025-11-01",
-    "fromStation": "BJP",
-    "toStation": "SHH",
-    "trainFilterFlags": "G",
-    "sortFlag": "startTime",
-    "limitedNum": 5
+  "mcpServers": {
+    "12306": {
+      "command": "node",
+      "args": ["/absolute/path/12306-MCP-Server/build/index.js", "--transport", "stdio"]
+    }
   }
 }
 ```
 
-### HTTP API 调用
+也可在空目录下用 `npm install ./12306-mcp-server-1.4.0-rc.1.tgz` 安装候选包，再执行 `npx --no-install 12306-mcp-server --version`。候选包没有发布到公共注册表。发布后才可以使用 `npx -y 12306-mcp-server@1.4.0-rc.1`。旧命令 `12306-mcp` 保留兼容，可能与其他包重名。
 
-```bash
-curl -X POST http://localhost:8080/tools/get-tickets \
-  -H "Content-Type: application/json" \
-  -d '{
-    "date": "2025-11-01",
-    "fromStation": "BJP",
-    "toStation": "SHH",
-    "trainFilterFlags": "G"
-  }'
+## 试一次带约束的查询
+
+> 明天从北京南站到天津站，二等座预算 70 元，上午 10 点前到，按价格选三趟。
+
+客户端可直接调用 `recommend-train-trips`，无需预先获取站码。输入为工具参数，客户端负责将用户的自然语言转成这些字段。
+
+```json
+{
+  "from": "北京南站",
+  "to": "天津站",
+  "date": "明天",
+  "seatTypes": ["二等座"],
+  "maxPrice": 70,
+  "arriveBy": "10:00",
+  "strategy": "cheapest",
+  "limit": 3
+}
 ```
 
-### 健康检查
+> 明天北京南到上海虹桥，经南京南换乘，至少留 30 分钟，优先用时短的方案。
 
-```bash
-curl http://localhost:8080/health
+```json
+{
+  "from": "北京南",
+  "to": "上海虹桥",
+  "date": "tomorrow",
+  "mode": "transfer",
+  "via": "南京南",
+  "minTransferMinutes": 30,
+  "strategy": "fastest"
+}
 ```
 
-## 🔧 故障排查
+## 工具和查询语义
 
-### 会话创建失败
+| 工具 | 用途 |
+| --- | --- |
+| search-trains | 默认返回最多 5 个方案，含分段日期、席别、余量、价格和总耗时 |
+| recommend-train-trips | 默认最多 3 个方案，综合模式下按出发时刻、价格和换乘次数做多样性重排 |
+| get-tickets | 原直达明细，保留 text、csv、json 和 limitedNum 为 0 时返回全部的语义 |
+| get-interline-tickets | 原换乘明细，保留 text、json 和默认返回 10 条的语义 |
+| get-train-route-stations | 用 trainCode 与列车始发日 departDate 查询经停时刻 |
+| get-stations-code-in-city / get-station-code-of-citys | 按 city 列出全市车站，或按 citys 查询各城市代表站 |
+| get-station-code-by-names / get-station-by-telecode | 由 stationNames 查站码，或由 stationTelecode 反查 |
+| get-current-date / health-check | 北京时间日期、当前传输方式与本地会话池状态 |
 
-```bash
-# 检查网络连接
-ping kyfw.12306.cn
+- 两个新工具均返回 structuredContent 和兼容文本。默认直达且仅返回可售方案。mode 可设为 direct、transfer 或 both。指定 via 时使用 transfer。换站需显式允许 allowStationChange，换乘时间请结合实际交通情况确认。
+- 自动模式将“北京”理解为城市范围，“北京站”“北京南”和三字码精确匹配。fromScope、toScope、viaScope 可设为 auto、city、exact。原中转工具的中转范围参数为 middleScope。上游可能只返回城市内的部分车站。
+- 日期支持 YYYY-MM-DD、今天、明天、后天、下周三等。departAfter 和 arriveBy 为乘车当日的闭区间边界，格式 HH:mm。preferredDeparture 是综合模式的软偏好。maxPrice 按每人全程票价计算。seatTypes 和 trainTypes 限制所有分段。G 沿用含 C 的旧筛选规则。
+- strategy 可用 balanced、fastest、cheapest、comfortable、earliest_arrival、least_transfer。硬约束优先。综合评分权重依次为时间 30%、票价 25%、可售 20%、便利与席别 15%、换乘余量 10%。这是可解释的启发式规则，没有使用用户历史记录训练模型。
+- total 是已获取、去重且匹配站点的候选数。matched 是进一步满足偏好与限制的数量。returned 是实际展示数。中转最多取 5 页，遇到重复游标、数据不全或部分线路失败时请检查 partial。旧 JSON 明细仍使用数组，需完整性提示时优先使用新工具。
+- NO_ROUTE 为未查到匹配线路，NO_MATCH 为没有满足筛选条件的方案，SOLD_OUT 为匹配席别没有可售票，INCOMPLETE 为数据不足。工具执行失败时检查 isError 和文本中的 code、retryable。NOT_ON_SALE 由上游或可配置预售窗口判断，预计日期不保证实际开售。上游异常不可解释为无票。
 
-# 检查防火墙
-sudo ufw status
+## HTTP 与 Docker
 
-# 增加重试次数
-export MAX_RETRIES=5
+```sh
+npm run start:http
+# 在另一个终端执行
+npm run test:http
 ```
 
-### 会话频繁失效
+`http://127.0.0.1:8080/mcp` 提供 Streamable HTTP。旧版 SSE 使用 `/sse` 与 `/message`。请求采用 MCP JSON-RPC。健康探针 `/health` 仅证明进程存活，`/health/detailed` 查看会话池状态。首次真实查询才建立会话，初始 idle 属正常情况。
 
-```bash
-# 增加会话生存时间
-export SESSION_TTL=3600000
-
-# 增加池大小
-export SESSION_POOL_MAX_SIZE=10
+```sh
+docker compose up --build -d 12306-mcp
+curl -fsS http://127.0.0.1:8080/health
 ```
 
-更多故障排查请参考 [故障排查手册](./docs/troubleshooting.md)
+默认只允许本机 Host 和同源浏览器请求。远程部署需配置 ALLOWED_HOSTS，并在网关设置认证、TLS 和访问限制。服务本身没有用户认证。容器对宿主机仅发布回环端口。使用 `--transport stdio` 可以显式覆盖环境变量。配置项见 .env.example，运行前需通过环境或 Node 的 --env-file 加载。站表按日刷新，更新失败优先使用已校验的旧副本。余票不写入磁盘。
 
-## 📊 性能指标
+## 验证与维护
 
-| 指标 | v0.3.x | v1.0.0 | 提升 |
-|------|--------|--------|------|
-| 响应时间 (P95) | 2.5s | 0.5s | +80% |
-| 吞吐量 | 2.5 req/s | 8.2 req/s | +228% |
-| 成功率 | 92% | 99.5% | +8.2% |
-| 会话复用率 | 10% | 90%+ | +800% |
-| IP封禁风险 | 高 | 极低 | -95% |
+| 命令 | 范围 |
+| --- | --- |
+| npm run lint | TypeScript 源码规则 |
+| npm test | 构建、模拟会话、业务边界、stdio、HTTP、SSE。离线运行 |
+| npm run benchmark | 本机 MCP 调用 120 个参数组合，输出 benchmark-results.json 和 Token 对照 |
+| npm run test:live | 显式访问铁路公开页面，检查直达、经停、首批中转。不要并发压测上游 |
+| npm run build && npm pack | 创建可在本机安装的 tgz 包 |
 
-详细的性能测试报告请参考 [benchmark.md](./docs/benchmark.md)
+样例测试数据不代表当前票额。参见 [测试说明](doc/validation.md) 和 [更新记录](CHANGELOG.md)。首次迁移请先检查 Node 版本、三字码范围及错误处理。部署工作流保留原仓库的镜像发布步骤，请在合并到 main 或 develop 前检查仓库 Secrets。生产部署仅在 Release 且配置 ENABLE_ECS_DEPLOY 时触发，应用前需替换示例 ECS 与健康检查地址。
 
-## 🔍 监控
-
-### Prometheus 指标
-
-服务暴露以下 Prometheus 指标（需启用 `ENABLE_METRICS=true`）:
-
-- `http_requests_total`: 总请求数
-- `http_request_duration_seconds`: 请求耗时
-- `session_pool_total`: 会话池大小
-- `session_pool_available`: 可用会话数
-- `session_pending_requests`: 排队请求数
-- `session_created_total`: 会话创建总数
-- `session_invalidated_total`: 会话失效总数
-
-### 健康状态 API
-
-```bash
-# 基础健康检查
-GET /health
-
-# 详细健康状态（包含会话池信息）
-GET /health/detailed
-```
-
-## 🤝 贡献
-
-欢迎贡献！请查看 [CONTRIBUTING.md](CONTRIBUTING.md) 了解详情。
-
-### 开发流程
-
-```bash
-# Fork 项目
-# Clone 到本地
-git clone https://github.com/maozida880/12306-mcp-server.git
-
-# 创建特性分支
-git checkout -b feature/your-feature
-
-# 提交更改
-git commit -am 'Add some feature'
-
-# 推送到分支
-git push origin feature/your-feature
-
-# 创建 Pull Request
-```
-
-## 📝 变更日志
-
-### v1.0.0 (2025-10-20)
-
-**重大更新**:
-- ✨ 引入智能会话管理系统
-- ✨ 实现会话池和自动维护
-- ✨ 添加错误分类和智能重试
-- ✨ 支持环境变量配置
-- ✨ 添加并发控制
-- ✨ 增强监控和日志
-
-**性能提升**:
-- ⚡ 响应时间降低 40%
-- ⚡ 吞吐量提升 228%
-- ⚡ 成功率提升至 99.5%
-
-**Bug 修复**:
-- 🐛 修复内存泄漏问题
-- 🐛 修复并发场景下的竞态条件
-
-详细变更请查看 [CHANGELOG.md](CHANGELOG.md)
-
-## 🔗 相关文档
-
-- [优化指南](./docs/optimization-guide.md)
-- [代码审查报告](./docs/code-review.md)
-- [迁移指南](./docs/migration-guide.md)
-- [API 文档](./docs/api-docs.md)
-- [架构设计](./docs/architecture.md)
-
-## 📄 许可证
-
-本项目采用 [MIT](LICENSE) 许可证。
-
-## 🙏 致谢
-
-- 感谢所有贡献者的付出
-- 感谢开源社区的支持
-
-## 📧 联系方式
-
-- **Issues**: [GitHub Issues](https://github.com/maozida880/12306-mcp-server/issues)
-- **Email**: maozida880@126.com
-- **Discussion**: [GitHub Discussions](https://github.com/maozida880/12306-mcp-server/discussions)
-
-## ⭐ Star History
-
-如果这个项目对你有帮助，请给一个 ⭐️ Star！
-
----
-
-**Made with ❤️ by Algorithm Engineering Team**
+[MIT](LICENSE) · [提交问题](https://github.com/maozida880/12306-MCP-Server/issues) · 感谢 [Joooook/12306-mcp](https://github.com/Joooook/12306-mcp) 项目的参考实现。

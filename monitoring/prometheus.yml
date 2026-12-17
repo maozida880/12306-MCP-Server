@@ -48,7 +48,7 @@ scrape_configs:
     scrape_timeout: 5s
     metrics_path: '/metrics'
     static_configs:
-      - targets: ['12306-mcp:9090']
+      - targets: ['12306-mcp:8080']
         labels:
           service: '12306-mcp'
           instance: 'main'

@@ -14,6 +14,9 @@ class SessionManager {
     private pool: Map<string, Session> = new Map();
     private readonly config = POOL_CONFIG;
     private maintenanceInterval?: NodeJS.Timeout;
+    private creating = 0;
+    public interlinePath?: string;
+    public directPath = '/otn/leftTicket/query';
     private isInitialized: boolean = false;
     private initializationPromise?: Promise<void>;
     private pendingRequests: Array<{
@@ -52,32 +55,40 @@ class SessionManager {
             return this.initializationPromise;
         }
 
-        this.initializationPromise = this._doInitialize();
+        this.initializationPromise = this._doInitialize().finally(() => {
+            this.initializationPromise = undefined;
+        });
         return this.initializationPromise;
     }
 
     private async _doInitialize(): Promise<void> {
-        console.log('[SessionManager] Initializing session pool...');
-        
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error('[SessionManager] Initializing session pool...');
+
         try {
             // 预热会话池
             await this.initializePool();
-            
+
             // 启动后台维护任务
             this.maintenanceInterval = setInterval(
                 () => this.maintainPool(),
-                this.config.maintenanceInterval
+                this.config.maintenanceInterval,
             );
-            
+
+            this.maintenanceInterval.unref();
             this.isInitialized = true;
-            console.log(`[SessionManager] Initialized with ${this.pool.size} sessions`);
+            if (process.env.LOG_LEVEL === 'debug')
+                console.error(`[SessionManager] Initialized with ${this.pool.size} sessions`);
             this.logPoolStatus();
         } catch (error) {
-            console.error('[SessionManager] Initialization failed:', error);
+            console.error(
+                '[SessionManager] Initialization failed:',
+                error instanceof Error ? error.message : 'failed',
+            );
             throw new SessionError(
                 ErrorType.UNKNOWN,
                 'Failed to initialize session manager',
-                error
+                error,
             );
         }
     }
@@ -90,20 +101,17 @@ class SessionManager {
             clearInterval(this.maintenanceInterval);
             this.maintenanceInterval = undefined;
         }
-        
+
         // 拒绝所有待处理的请求
         this.pendingRequests.forEach(({ reject }) => {
-            reject(new SessionError(
-                ErrorType.UNKNOWN,
-                'SessionManager is shutting down'
-            ));
+            reject(new SessionError(ErrorType.UNKNOWN, 'SessionManager is shutting down'));
         });
         this.pendingRequests = [];
-        
+
         this.pool.clear();
         this.isInitialized = false;
         this.initializationPromise = undefined;
-        console.log('[SessionManager] Cleanup completed');
+        if (process.env.LOG_LEVEL === 'debug') console.error('[SessionManager] Cleanup completed');
     }
 
     /**
@@ -111,17 +119,22 @@ class SessionManager {
      */
     private async initializePool(): Promise<void> {
         const promises: Promise<void>[] = [];
-        
+
         for (let i = 0; i < this.config.minSize; i++) {
             promises.push(
-                this.addNewSession().then(() => {}).catch(err => {
-                    console.error(`[SessionManager] Failed to add initial session ${i + 1}:`, err);
-                })
+                this.addNewSession()
+                    .then(() => {})
+                    .catch((err) => {
+                        console.error(
+                            `[SessionManager] Failed to add initial session ${i + 1}:`,
+                            err instanceof Error ? err.message : 'failed',
+                        );
+                    }),
             );
         }
-        
+
         await Promise.all(promises);
-        
+
         // 确保至少有一个会话创建成功
         if (this.pool.size === 0) {
             throw new Error('Failed to create any sessions during initialization');
@@ -133,6 +146,9 @@ class SessionManager {
      */
     public async getSession(): Promise<Session> {
         // 1. 查找可用的session
+        for (const [id, s] of this.pool)
+            if (s.state === SessionState.AVAILABLE && s.isStale(this.config.sessionTTL))
+                this.pool.delete(id);
         const availableSession = this.findAvailableSession();
         if (availableSession) {
             availableSession.use();
@@ -140,14 +156,17 @@ class SessionManager {
         }
 
         // 2. 如果池未满,创建新的
-        if (this.pool.size < this.config.maxSize) {
+        if (this.pool.size + this.creating < this.config.maxSize) {
             try {
                 const newSession = await this.addNewSession();
                 newSession.use();
                 return newSession;
             } catch (error) {
-                console.error('[SessionManager] Failed to create new session:', error);
-                // 继续尝试等待可用session
+                console.error(
+                    '[SessionManager] Failed to create new session:',
+                    error instanceof Error ? error.message : 'failed',
+                );
+                if (!this.pool.size && !this.creating) throw error;
             }
         }
 
@@ -160,9 +179,10 @@ class SessionManager {
      * 查找可用的会话（优先选择最健康的）
      */
     private findAvailableSession(): Session | null {
-        const availableSessions = Array.from(this.pool.values())
-            .filter(s => s.state === SessionState.AVAILABLE && !s.isStale(this.config.sessionTTL));
-        
+        const availableSessions = Array.from(this.pool.values()).filter(
+            (s) => s.state === SessionState.AVAILABLE && !s.isStale(this.config.sessionTTL),
+        );
+
         if (availableSessions.length === 0) {
             return null;
         }
@@ -184,19 +204,19 @@ class SessionManager {
     private waitForAvailableSession(): Promise<Session> {
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
-                const index = this.pendingRequests.findIndex(
-                    req => req.resolve === resolve
-                );
+                const index = this.pendingRequests.findIndex((req) => req === waiting);
                 if (index !== -1) {
                     this.pendingRequests.splice(index, 1);
                 }
-                reject(new SessionError(
-                    ErrorType.RATE_LIMIT,
-                    'Timeout waiting for available session. Pool is saturated.'
-                ));
+                reject(
+                    new SessionError(
+                        ErrorType.RATE_LIMIT,
+                        'Timeout waiting for available session. Pool is saturated.',
+                    ),
+                );
             }, 30000); // 30秒超时
 
-            this.pendingRequests.push({
+            const waiting = {
                 resolve: (session: Session) => {
                     clearTimeout(timeout);
                     resolve(session);
@@ -204,8 +224,9 @@ class SessionManager {
                 reject: (error: Error) => {
                     clearTimeout(timeout);
                     reject(error);
-                }
-            });
+                },
+            };
+            this.pendingRequests.push(waiting);
         });
     }
 
@@ -215,12 +236,15 @@ class SessionManager {
     public releaseSession(sessionId: string): void {
         const session = this.pool.get(sessionId);
         if (!session) {
-            console.warn(`[SessionManager] Attempting to release unknown session ${sessionId.slice(0, 8)}`);
+            console.warn(
+                `[SessionManager] Attempting to release unknown session ${sessionId.slice(0, 8)}`,
+            );
             return;
         }
 
         session.release();
-        console.log(`[SessionManager] Session ${sessionId.slice(0, 8)} released`);
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error(`[SessionManager] Session ${sessionId.slice(0, 8)} released`);
 
         // 处理待处理的请求
         if (this.pendingRequests.length > 0) {
@@ -228,7 +252,10 @@ class SessionManager {
             if (request) {
                 session.use();
                 request.resolve(session);
-                console.log(`[SessionManager] Assigned session ${sessionId.slice(0, 8)} to pending request`);
+                if (process.env.LOG_LEVEL === 'debug')
+                    console.error(
+                        `[SessionManager] Assigned session ${sessionId.slice(0, 8)} to pending request`,
+                    );
             }
         }
     }
@@ -239,17 +266,25 @@ class SessionManager {
     public invalidateSession(sessionId: string): void {
         const session = this.pool.get(sessionId);
         if (!session) {
-            console.warn(`[SessionManager] Attempting to invalidate unknown session ${sessionId.slice(0, 8)}`);
+            console.warn(
+                `[SessionManager] Attempting to invalidate unknown session ${sessionId.slice(0, 8)}`,
+            );
             return;
         }
 
         session.invalidate();
         this.pool.delete(sessionId);
-        console.log(`[SessionManager] Session ${sessionId.slice(0, 8)} invalidated and removed`);
-        
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error(
+                `[SessionManager] Session ${sessionId.slice(0, 8)} invalidated and removed`,
+            );
+
         // 立即补充会话
-        this.ensureMinPoolSize().catch(err => {
-            console.error('[SessionManager] Failed to replenish pool after invalidation:', err);
+        this.ensureMinPoolSize().catch((err) => {
+            console.error(
+                '[SessionManager] Failed to replenish pool after invalidation:',
+                err instanceof Error ? err.message : 'failed',
+            );
         });
     }
 
@@ -257,19 +292,31 @@ class SessionManager {
      * 确保池中有最小数量的会话
      */
     private async ensureMinPoolSize(): Promise<void> {
-        const availableCount = Array.from(this.pool.values())
-            .filter(s => s.state === SessionState.AVAILABLE).length;
+        const availableCount = Array.from(this.pool.values()).filter(
+            (s) => s.state === SessionState.AVAILABLE,
+        ).length;
 
         if (availableCount < this.config.minSize) {
-            const needed = this.config.minSize - this.pool.size;
-            console.log(`[SessionManager] Pool below minimum, adding ${needed} sessions`);
-            
+            const needed = this.config.minSize - this.pool.size - this.creating;
+            if (process.env.LOG_LEVEL === 'debug')
+                console.error(`[SessionManager] Pool below minimum, adding ${needed} sessions`);
+
             const promises: Promise<void>[] = [];
             for (let i = 0; i < needed; i++) {
                 promises.push(
-                    this.addNewSession().then(() => {}).catch(err => {
-                        console.error('[SessionManager] Failed to add session:', err);
-                    })
+                    this.addNewSession()
+                        .then((s) => {
+                            if (this.pendingRequests.length) {
+                                s.use();
+                                this.pendingRequests.shift()!.resolve(s);
+                            }
+                        })
+                        .catch((err) => {
+                            console.error(
+                                '[SessionManager] Failed to add session:',
+                                err instanceof Error ? err.message : 'failed',
+                            );
+                        }),
                 );
             }
             await Promise.all(promises);
@@ -280,24 +327,32 @@ class SessionManager {
      * 后台维护任务
      */
     private async maintainPool(): Promise<void> {
-        console.log('[SessionManager] Running maintenance task...');
-        
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error('[SessionManager] Running maintenance task...');
+
         const before = this.getPoolStatus();
-        
+
         // 1. 移除无效会话
         for (const [id, session] of this.pool.entries()) {
             if (session.state === SessionState.INVALID) {
                 this.pool.delete(id);
-                console.log(`[SessionManager] Removed invalid session ${id.slice(0, 8)}`);
+                if (process.env.LOG_LEVEL === 'debug')
+                    console.error(`[SessionManager] Removed invalid session ${id.slice(0, 8)}`);
             }
         }
 
         // 2. 标记过期会话
         for (const session of this.pool.values()) {
-            if (session.isStale(this.config.sessionTTL) && 
-                session.state === SessionState.AVAILABLE) {
+            if (
+                session.isStale(this.config.sessionTTL) &&
+                session.state === SessionState.AVAILABLE
+            ) {
                 session.markExpired();
-                console.log(`[SessionManager] Marked session ${session.id.slice(0, 8)} as expired`);
+                this.pool.delete(session.id);
+                if (process.env.LOG_LEVEL === 'debug')
+                    console.error(
+                        `[SessionManager] Marked session ${session.id.slice(0, 8)} as expired`,
+                    );
             }
         }
 
@@ -305,37 +360,46 @@ class SessionManager {
         for (const [id, session] of this.pool.entries()) {
             if (!session.isHealthy() && session.state === SessionState.AVAILABLE) {
                 this.pool.delete(id);
-                console.log(`[SessionManager] Removed unhealthy session ${id.slice(0, 8)} (error rate: ${(session.errorCount / session.useCount * 100).toFixed(1)}%)`);
+                if (process.env.LOG_LEVEL === 'debug')
+                    console.error(
+                        `[SessionManager] Removed unhealthy session ${id.slice(0, 8)} (error rate: ${((session.errorCount / session.useCount) * 100).toFixed(1)}%)`,
+                    );
             }
         }
 
         // 4. 补充到最小数量
         await this.ensureMinPoolSize();
-        
+
         const after = this.getPoolStatus();
-        console.log(`[SessionManager] Maintenance completed. Before: ${JSON.stringify(before)}, After: ${JSON.stringify(after)}`);
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error(
+                `[SessionManager] Maintenance completed. Before: ${JSON.stringify(before)}, After: ${JSON.stringify(after)}`,
+            );
     }
 
     /**
      * 创建并添加一个新会话
      */
     private async addNewSession(): Promise<Session> {
+        this.creating++;
         try {
             const cookies = await this._fetchNewCookies();
             const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-            
+
             const session = new Session({ cookies, userAgent: userAgent ?? USER_AGENTS[0] });
             this.pool.set(session.id, session);
-            
-            console.log(`[SessionManager] New session created: ${session.id.slice(0, 8)}`);
+
+            if (process.env.LOG_LEVEL === 'debug')
+                console.error(`[SessionManager] New session created: ${session.id.slice(0, 8)}`);
             return session;
         } catch (error) {
-            console.error('[SessionManager] Failed to create session:', error);
-            throw new SessionError(
-                ErrorType.NETWORK_ERROR,
-                'Failed to create new session',
-                error
+            console.error(
+                '[SessionManager] Failed to create session:',
+                error instanceof Error ? error.message : 'failed',
             );
+            throw new SessionError(ErrorType.NETWORK_ERROR, 'Failed to create new session', error);
+        } finally {
+            this.creating--;
         }
     }
 
@@ -344,14 +408,23 @@ class SessionManager {
      */
     private async _fetchNewCookies(): Promise<Record<string, string>> {
         let lastError: any;
-        
+
         for (let attempt = 1; attempt <= this.config.maxRetries; attempt++) {
             try {
                 const response = await axios.get(API_CONSTANTS.INIT_URL, {
                     timeout: API_CONSTANTS.TIMEOUT,
-                    validateStatus: () => true,
                 });
-                
+
+                const relative =
+                    typeof response.data === 'string' &&
+                    response.data.match(
+                        /CLeftTicketUrl\s*=\s*['"](leftTicket\/query[A-Za-z]*)['"]/,
+                    )?.[1];
+                if (typeof response.data === 'string')
+                    this.interlinePath = response.data.match(
+                        /lc_search_url\s*=\s*['"](\/(?:otn\/)?lcquery\/query\w*)['"]/i,
+                    )?.[1];
+                if (relative) this.directPath = '/otn/' + relative;
                 const setCookieHeader = response.headers['set-cookie'];
                 if (setCookieHeader && Array.isArray(setCookieHeader)) {
                     const cookies = this._parseCookies(setCookieHeader);
@@ -359,24 +432,34 @@ class SessionManager {
                         return cookies;
                     }
                 }
-                
+
                 throw new Error('No valid cookies received from server');
             } catch (error) {
                 lastError = error;
-                console.warn(`[SessionManager] Attempt ${attempt}/${this.config.maxRetries} failed:`, error);
-                
+                if (
+                    axios.isAxiosError(error) &&
+                    error.response?.status &&
+                    error.response.status >= 400 &&
+                    error.response.status < 500
+                )
+                    break;
+                console.warn(
+                    `[SessionManager] Attempt ${attempt}/${this.config.maxRetries} failed:`,
+                    error instanceof Error ? error.message : 'failed',
+                );
+
                 if (attempt < this.config.maxRetries) {
-                    await new Promise(resolve => 
-                        setTimeout(resolve, this.config.retryDelay * attempt)
+                    await new Promise((resolve) =>
+                        setTimeout(resolve, this.config.retryDelay * attempt),
                     );
                 }
             }
         }
-        
+
         throw new SessionError(
             ErrorType.NETWORK_ERROR,
             `Failed to fetch cookies after ${this.config.maxRetries} attempts`,
-            lastError
+            lastError,
         );
     }
 
@@ -385,19 +468,20 @@ class SessionManager {
      */
     private _parseCookies(cookies: string[]): Record<string, string> {
         const cookieRecord: Record<string, string> = {};
-        
+
         cookies.forEach((cookie) => {
             const keyValuePart = cookie.split(';')[0];
-            
+
             if (keyValuePart) {
-                const [key, value] = keyValuePart.split('=');
-                
+                const [key, ...parts] = keyValuePart.split('=');
+                const value = parts.join('=');
+
                 if (key && value) {
                     cookieRecord[key.trim()] = value.trim();
                 }
             }
         });
-        
+
         return cookieRecord;
     }
 
@@ -412,7 +496,7 @@ class SessionManager {
             invalid: 0,
             expired: 0,
         };
-        
+
         for (const session of this.pool.values()) {
             switch (session.state) {
                 case SessionState.AVAILABLE:
@@ -429,7 +513,7 @@ class SessionManager {
                     break;
             }
         }
-        
+
         return status;
     }
 
@@ -438,10 +522,12 @@ class SessionManager {
      */
     private logPoolStatus(): void {
         const status = this.getPoolStatus();
-        const sessions = Array.from(this.pool.values()).map(s => s.getStats());
-        
-        console.log('[SessionManager] Pool Status:', JSON.stringify(status, null, 2));
-        console.log('[SessionManager] Session Details:', JSON.stringify(sessions, null, 2));
+        const sessions = Array.from(this.pool.values()).map((s) => s.getStats());
+
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error('[SessionManager] Pool Status:', JSON.stringify(status, null, 2));
+        if (process.env.LOG_LEVEL === 'debug')
+            console.error('[SessionManager] Session Details:', JSON.stringify(sessions, null, 2));
     }
 
     /**
@@ -454,16 +540,16 @@ class SessionManager {
         sessionDetails: Array<ReturnType<Session['getStats']>>;
     } {
         const status = this.getPoolStatus();
-        const isHealthy = 
-            this.isInitialized && 
-            status.available > 0 &&
+        const isHealthy =
+            this.isInitialized &&
+            status.available + status.inUse > 0 &&
             this.pendingRequests.length < this.config.maxSize;
-        
+
         return {
             isHealthy,
             poolStatus: status,
             pendingRequests: this.pendingRequests.length,
-            sessionDetails: Array.from(this.pool.values()).map(s => s.getStats()),
+            sessionDetails: Array.from(this.pool.values()).map((s) => s.getStats()),
         };
     }
 }
