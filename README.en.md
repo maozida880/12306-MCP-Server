@@ -1,6 +1,6 @@
 # 12306 MCP Server
 
-A read-only China Railway search service for MCP clients. Use Node.js 22.12+ and run `npm ci` followed by `npm test`. Point a stdio client at `node /absolute/path/to/build/index.js --transport stdio`. For HTTP run `npm run start:http` and connect to `http://127.0.0.1:8080/mcp`. Keep this unauthenticated server local unless protected by an authenticated gateway.
+A read-only China Railway search service for MCP clients. Use Node.js 22.12+ and run `npm ci` followed by `npm test`. For local stdio, run `node build/index.js --transport stdio` from the repository root. For ModelScope, use the [npx configuration](deploy/modelscope-12306.json) after verifying the exact package version is available on the target registry. For HTTP run `npm run start:http` and connect to `http://127.0.0.1:8080/mcp`. Keep this unauthenticated server local unless protected by an authenticated gateway.
 
 Use `search-trains` to return up to five options by default, or `recommend-train-trips` for three ranked options. For example, pass the following arguments.
 

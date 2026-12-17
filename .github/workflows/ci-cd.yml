@@ -54,8 +54,15 @@ jobs:
         env:
           CI: true
       
-      - name: Validate npm archive
-        run: npm pack --dry-run
+      - name: Check ModelScope stdio configuration
+        run: npm run test:modelscope
+
+      - name: Verify packaged MCP from an empty directory without registry access
+        run: |
+          archive="$(npm pack --silent)"
+          tmp="$(mktemp -d)"
+          npm install --prefix "$tmp" --cache "$tmp/cache" --offline --no-fund --no-audit --ignore-scripts "$PWD/$archive"
+          node scripts/check-modelscope.cjs "$tmp"
 
   # ==========================================
   # 安全扫描
@@ -87,7 +94,7 @@ jobs:
           docker compose config -q
           docker run -d --name rail-ci -p 127.0.0.1:8080:8080 12306-mcp-server:scan
           trap 'docker logs rail-ci; docker rm -f rail-ci' EXIT
-          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:8080/health
+          curl --retry 10 --retry-delay 1 --retry-all-errors --max-time 3 -fsS http://127.0.0.1:8080/health
           npm ci
           npm run build
           npm run test:http
@@ -100,8 +107,8 @@ jobs:
           output: 'trivy-results.sarif'
       
       - name: 📤 Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('trivy-results.sarif') != ''
         with:
           sarif_file: 'trivy-results.sarif'
 
