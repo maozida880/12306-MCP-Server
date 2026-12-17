@@ -1,5 +1,3 @@
-# 创建 .gitignore
-cat > .gitignore << 'EOF'
 # 依赖
 node_modules/
 npm-debug.log*
@@ -50,4 +48,6 @@ temp/
 
 # 缓存
 .cache/
-EOF
+
+benchmark-results.json
+*.tgz

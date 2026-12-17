@@ -2,9 +2,8 @@
 
 import axios, { AxiosRequestConfig, AxiosError } from 'axios';
 import { sessionManager } from './sessionManager.js';
-import { Session } from './session.js';
 import { SessionError, ErrorType } from './types.js';
-import { SESSION_INVALID_PATTERNS, API_CONSTANTS } from './constants.js';
+import { SESSION_INVALID_PATTERNS, API_CONSTANTS, POOL_CONFIG } from './constants.js';
 
 /**
  * ApiClient 类
@@ -24,11 +23,10 @@ class ApiClient {
     public async get<T>(
         url: string | URL,
         params?: URLSearchParams,
-        config?: Partial<AxiosRequestConfig>
+        config?: Partial<AxiosRequestConfig>,
     ): Promise<T> {
         // 并发控制
         await this.waitForSlot();
-        this.concurrentRequests++;
 
         try {
             return await this._executeRequest<T>(url, params, config);
@@ -42,8 +40,9 @@ class ApiClient {
      */
     private async waitForSlot(): Promise<void> {
         while (this.concurrentRequests >= this.maxConcurrentRequests) {
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await new Promise((resolve) => setTimeout(resolve, 100));
         }
+        this.concurrentRequests++;
     }
 
     /**
@@ -52,83 +51,45 @@ class ApiClient {
     private async _executeRequest<T>(
         url: string | URL,
         params?: URLSearchParams,
-        additionalConfig?: Partial<AxiosRequestConfig>
+        additionalConfig?: Partial<AxiosRequestConfig>,
     ): Promise<T> {
-        let session: Session | null = null;
-        let lastError: any;
-
-        // 最多重试3次
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        const fullUrl = url.toString();
+        for (let attempt = 1; ; attempt++) {
+            const session = await sessionManager.getSession();
+            let invalidated = false;
             try {
-                session = await sessionManager.getSession();
-                
                 const credentials = session.getCredentials();
-                const requestConfig: AxiosRequestConfig = {
+                const response = await axios.get<T>(fullUrl, {
+                    timeout: API_CONSTANTS.TIMEOUT,
+                    maxContentLength: 8 * 1024 * 1024,
+                    ...additionalConfig,
+                    params,
                     headers: {
-                        'Cookie': this.formatCookies(credentials.cookies),
+                        Cookie: this.formatCookies(credentials.cookies),
                         'User-Agent': credentials.userAgent,
                         ...additionalConfig?.headers,
                     },
-                    params: params,
-                    timeout: API_CONSTANTS.TIMEOUT,
-                    ...additionalConfig,
-                };
-                
-                const fullUrl = typeof url === 'string' ? url : url.toString();
-                console.log(`[ApiClient] GET ${fullUrl} using session ${session.id.slice(0, 8)} (attempt ${attempt})`);
-                
-                const response = await axios.get<T>(fullUrl, requestConfig);
-                
-                console.log(`[ApiClient] Request succeeded for session ${session.id.slice(0, 8)}`);
-                
-                // 成功后重置错误计数
+                });
                 session.resetErrorCount();
-                
                 return response.data;
-                
             } catch (error) {
-                lastError = error;
-                console.error(`[ApiClient] Request failed for session ${session?.id.slice(0, 8)} (attempt ${attempt}):`, error);
-                
-                // 判断错误类型
-                const errorType = this.classifyError(error);
-                
-                if (session) {
-                    // 如果是会话失效错误，销毁会话
-                    if (errorType === ErrorType.SESSION_INVALID) {
-                        console.warn(`[ApiClient] Session ${session.id.slice(0, 8)} is invalid, invalidating...`);
-                        sessionManager.invalidateSession(session.id);
-                        session = null; // 防止在finally中重复释放
-                        
-                        // 会话失效，可以重试
-                        if (attempt < 3) {
-                            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-                            continue;
-                        }
-                    } else if (errorType === ErrorType.NETWORK_ERROR) {
-                        // 网络错误，可以重试
-                        if (attempt < 3) {
-                            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
-                            continue;
-                        }
-                    }
+                const type = this.classifyError(error);
+                if (type === ErrorType.SESSION_INVALID) {
+                    invalidated = true;
+                    sessionManager.invalidateSession(session.id);
                 }
-                
-                // 不是可重试的错误或重试次数用尽，抛出
-                if (attempt === 3) {
-                    throw this.wrapError(error, errorType);
+                if (
+                    attempt >= POOL_CONFIG.maxRetries ||
+                    ![ErrorType.NETWORK_ERROR, ErrorType.SESSION_INVALID].includes(type)
+                ) {
+                    throw this.wrapError(error, type);
                 }
-                
             } finally {
-                // 确保会话被释放
-                if (session) {
-                    sessionManager.releaseSession(session.id);
-                }
+                if (!invalidated) sessionManager.releaseSession(session.id);
             }
+            // Back off without holding a pool connection.
+            await new Promise((resolve) => setTimeout(resolve, POOL_CONFIG.retryDelay * attempt));
         }
-        
-        // 理论上不会到达这里，但为了类型安全
-        throw this.wrapError(lastError, ErrorType.UNKNOWN);
     }
 
     /**
@@ -147,47 +108,50 @@ class ApiClient {
         if (!axios.isAxiosError(error)) {
             return ErrorType.UNKNOWN;
         }
-        
+
         const axiosError = error as AxiosError;
-        
+
+        if (axiosError.response?.status === 429 || axiosError.response?.status === 503)
+            return ErrorType.RATE_LIMIT;
         // 检查响应体中的错误信息
         if (axiosError.response?.data) {
             const data = axiosError.response.data as any;
-            
+
             if (typeof data === 'object') {
                 const messages = String(data.messages || data.message || '');
                 const errorMsg = String(data.errorMsg || '');
                 const combinedMsg = `${messages} ${errorMsg}`.toLowerCase();
-                
+
                 // 检查是否包含会话失效的关键词
-                if (SESSION_INVALID_PATTERNS.some(pattern => 
-                    combinedMsg.includes(pattern.toLowerCase())
-                )) {
+                if (
+                    SESSION_INVALID_PATTERNS.some((pattern) =>
+                        combinedMsg.includes(pattern.toLowerCase()),
+                    )
+                ) {
                     return ErrorType.SESSION_INVALID;
                 }
-                
+
                 // 检查HTTP状态码
-                if (axiosError.response?.status === 401 || 
+                if (
+                    axiosError.response?.status === 401 ||
                     axiosError.response?.status === 403 ||
-                    data.httpstatus === 401) {
+                    data.httpstatus === 401
+                ) {
                     return ErrorType.SESSION_INVALID;
                 }
             }
         }
-        
+
         // 检查是否为网络错误
-        if (axiosError.code === 'ECONNABORTED' ||
+        if (
+            axiosError.code === 'ECONNABORTED' ||
             axiosError.code === 'ETIMEDOUT' ||
             axiosError.code === 'ENOTFOUND' ||
-            axiosError.code === 'ECONNREFUSED') {
+            axiosError.code === 'ECONNREFUSED'
+        ) {
             return ErrorType.NETWORK_ERROR;
         }
-        
-        // 检查是否为限流
-        if (axiosError.response?.status === 429) {
-            return ErrorType.RATE_LIMIT;
-        }
-        
+
         return ErrorType.UNKNOWN;
     }
 
@@ -198,18 +162,16 @@ class ApiClient {
         if (error instanceof SessionError) {
             return error;
         }
-        
+
         let message = 'Request failed';
         if (axios.isAxiosError(error)) {
             message = error.message;
         } else if (error instanceof Error) {
             message = error.message;
         }
-        
+
         return new SessionError(type, message, error);
     }
-
-    
 }
 
 // 导出单例实例

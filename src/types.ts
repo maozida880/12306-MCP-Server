@@ -120,6 +120,7 @@ export const TicketDataKeys: (keyof TicketData)[] = [
 ];
 
 export type TicketInfo = {
+    bookable?: boolean;
     train_no: string;
     start_train_code: string;
     start_date: string;
